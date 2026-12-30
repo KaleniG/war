@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Packs this folder into War.zip, with the original game, unpacked, in the folder Game,
+# for playing on another computer of yours:
+#   ./make-zip "War.zip"|Game [FOLDER FOR THE ZIP]
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+title="War"
+[ "$#" -ge 1 ] || { echo 'Usage: ./make-zip "War.zip"|Game [FOLDER]' >&2; exit 2; }
+from="$(realpath "$1")"
+to="$(realpath -m "${2:-$here/dist}")"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/zip/Game" "$work/zip/nix"
+
+if [ -f "$from" ]; then
+  7z x -y -bso0 -bsp0 -o"$work/files" "$from"
+  from="$work/files"
+fi
+
+# Only these files, unchanged; nothing else ends up in there by accident.
+add() { # SHA-256 NAME
+  if [ "$(sha256sum < "$from/$2" | cut -d' ' -f1)" != "$1" ]; then echo "make-zip: $2 is not the original file" >&2; exit 1; fi
+  mkdir -p "$(dirname "$work/zip/Game/$2")"
+  cp "$from/$2" "$work/zip/Game/$2"
+}
+add b374f037e4b6ac767041966f5553c1fc59c4a70f8941459f429782421a19bea7 "setup.exe"
+add bd5f7414cff0b17aa070cf7c426a9d421ad79276b921d3db883d06a544bf6cfc "setup.bin"
+add f90d9e65ee78bc806e49bae744c527810dbc00485b9c768f4b04cb64b05a397e "war3.dat"
+chmod -R u+rwX,go+rX "$work/zip/Game"
+
+cd "$here"
+cp README.md LICENSE war icon.png package.nix flake.nix flake.lock make-zip "$work/zip/"
+cp nix/module.nix "$work/zip/nix/"
+mkdir -p "$to"
+rm -f "$to/$title.zip"
+(cd "$work/zip" && zip -qr9 "$to/$title.zip" .)
+echo "$to/$title.zip"

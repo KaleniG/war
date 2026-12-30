@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# Sets up and starts "War" (2003) by Scott Cawthon with Wine.
+# https://github.com/KaleniG/war
+#
+# The game itself is not changed. The README explains how this works.
+set -euo pipefail
+
+# ── where things are (all can be set from outside) ──────────────────────────
+data="${WAR_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/war}"
+case "$data" in /*) ;; *) data="$PWD/$data" ;; esac
+here="$(cd "$(dirname "$0")" && pwd)"
+name="war"
+title="War"
+me="$0"
+if [ -n "${WAR_PACKAGED:-}" ]; then me="$name"; fi
+
+archive="War.zip"
+# The files of the original download: SHA-256 and name
+files=(
+  "b374f037e4b6ac767041966f5553c1fc59c4a70f8941459f429782421a19bea7 setup.exe"
+  "bd5f7414cff0b17aa070cf7c426a9d421ad79276b921d3db883d06a544bf6cfc setup.bin"
+  "f90d9e65ee78bc806e49bae744c527810dbc00485b9c768f4b04cb64b05a397e war3.dat"
+)
+setup="setup.exe"
+program="war3.exe"
+
+export WINEPREFIX="${WAR_PREFIX:-$data/wine}"
+export WINEDEBUG="${WINEDEBUG:--all}"
+game="$WINEPREFIX/drive_c/""windows/war3"
+# No questions about Mono and Gecko, and no menu entries made by Wine
+export WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d"
+WINE="${WINE:-wine}"
+WINESERVER="${WINESERVER:-wineserver}"
+export WINE WINESERVER
+
+usage() {
+  cat <<'USAGE'
+Usage: war [command]
+
+  play               start the game (default)
+  install [FILE]     set everything up; FILE is "War.zip",
+                     or a folder with the files that are in it
+  menu               add the game to your app menu (not needed on NixOS)
+  status             show what is installed where
+
+Without FILE, the game is looked for in the folder Game, next to this script, in the
+current folder and in your Downloads.
+USAGE
+}
+
+say() { printf '\033[1m%s\033[0m\n' "$*"; }
+
+die() {
+  echo "$name: $*" >&2
+  # Started from the app menu, nobody would see that.
+  if [ ! -t 2 ] && command -v notify-send >/dev/null; then
+    notify-send --app-name="$title" --icon="$name" "$title" "$*" 2>/dev/null || true
+  fi
+  exit 1
+}
+
+need() {
+  local missing=() tool
+  for tool in "$@"; do command -v "$tool" >/dev/null || missing+=("$tool"); done
+  [ "${#missing[@]}" -eq 0 ] || die "please install: ${missing[*]}"
+}
+
+# ── installing ──────────────────────────────────────────────────────────────
+unpack() { # ARCHIVE FOLDER
+  case "$1" in *.exe) mkdir -p "$2"; cp "$1" "$2/"; return ;; esac
+  if command -v 7z >/dev/null; then 7z x -bso0 -bsp0 -y -o"$2" "$1"
+  elif command -v 7zz >/dev/null; then 7zz x -bso0 -bsp0 -y -o"$2" "$1"
+  else need bsdtar; mkdir -p "$2"; bsdtar -xf "$1" -C "$2"; fi
+}
+
+first="${files[0]#* }" # the most important one; it tells whether a folder is the right one
+
+find_files() { # [PATH GIVEN BY THE USER]
+  local dir
+  if [ -n "${1:-}" ]; then
+    [ -e "$1" ] || die "no such file: $1"
+    if [ -d "$1" ] && [ ! -f "$1/$first" ]; then
+      [ -f "$1/Game/$first" ] || die "$first is not in $1"
+      printf '%s\n' "$1/Game"
+    else
+      printf '%s\n' "$1"
+    fi
+    return
+  fi
+  for dir in "$here/Game" "$here" "$PWD/Game" "$PWD" "$HOME/Downloads"; do
+    if [ -f "$dir/$first" ]; then printf '%s\n' "$dir"; return; fi
+    if [ -f "$dir/$archive" ]; then printf '%s\n' "$dir/$archive"; return; fi
+  done
+  die "the game was not found. Run: $me install \"/path/to/$archive\""
+}
+
+check_files() { # FOLDER
+  local line file
+  for line in "${files[@]}"; do
+    file="${line#* }"
+    [ -f "$1/$file" ] || die "$file is missing"
+    [ "$(sha256sum < "$1/$file" | cut -d' ' -f1)" = "${line%% *}" ] ||
+      echo "Note: $file is not the one this was made for; trying it anyway." >&2
+  done
+}
+
+make_prefix() {
+  [ ! -f "$WINEPREFIX/system.reg" ] || return 0
+  local link
+  say "Creating a Wine folder"
+  mkdir -p "$WINEPREFIX"
+  "$WINE" wineboot --init >/dev/null 2>&1 || true
+  "$WINESERVER" -w
+  [ -f "$WINEPREFIX/system.reg" ] || die "Wine could not create its folder. Is a Wine with 32-bit support installed?"
+  # Wine links the user's Documents, Desktop, ... into its folder; keep them apart.
+  for link in "$WINEPREFIX"/drive_c/users/*/*; do
+    if [ -L "$link" ]; then rm "$link"; mkdir "$link"; fi
+  done
+}
+
+wine_settings() {
+  local file="$data/settings.reg" wanted
+  # With EmulateModeset, Wine enlarges the picture of games that want a small screen, instead
+  # of changing the resolution of the real one (Wine 10 and newer).
+  wanted='REGEDIT4
+
+[HKEY_CURRENT_USER\Software\Wine\X11 Driver]
+"EmulateModeset"="Y"
+
+[HKEY_CURRENT_USER\Software\Wine\WineDbg]
+"ShowCrashDialog"=dword:00000000'
+  if [ "$(cat "$file" 2>/dev/null)" != "$wanted" ]; then
+    printf '%s\n' "$wanted" > "$file"
+    "$WINE" regedit /S "$file" >/dev/null 2>&1 9>&- || true
+    "$WINESERVER" -k 9>&- || true
+  fi
+}
+
+cmd_install() {
+  local from line
+  need "$WINE" "$WINESERVER" sha256sum
+  from="$(realpath "$(find_files "${1:-}")")"
+  mkdir -p "$data"
+  work="$data/new"
+  rm -rf "$work"
+  mkdir "$work"
+  trap 'rm -rf "$work"' EXIT
+  if [ -f "$from" ]; then
+    say "Unpacking"
+    unpack "$from" "$work/files" || die "could not unpack $from"
+    from="$work/files"
+    if [ ! -f "$from/$first" ] && [ -f "$from/Game/$first" ]; then from="$from/Game"; fi
+  fi
+  check_files "$from"
+  make_prefix
+  say "The game's own setup opens now"
+  echo "  Click the button Setup, then OK. Leave the folder as it is."
+  echo "  Answer Yes if it asks to create the folder, and click Quit Installer at the end."
+  for line in "${files[@]}"; do install -Dm 644 "$from/${line#* }" "$work/setup/${line#* }"; done
+  (cd "$work/setup" && "$WINE" "$setup" >/dev/null 2>&1) || true
+  # It can leave a window with shortcuts open, which nobody needs
+  sleep 2
+  "$WINESERVER" -k || true
+  "$WINESERVER" -w
+  [ -f "$game/$program" ] || die "the game was not installed completely; run $me install again"
+  wine_settings
+  say "Done. Start it with: $me"
+  if [ -z "${WAR_PACKAGED:-}" ]; then echo "To add it to your app menu: $me menu"; fi
+}
+
+# ── starting ────────────────────────────────────────────────────────────────
+# The game only knows a small window. So it gets an X server of its own, which is just large
+# enough for that window and is shown enlarged, in full screen.
+game_width=640
+game_height=480
+
+start_screen() { # sets DISPLAY, screen_pid, and the size of that screen
+  local size number
+  screen_pid=""
+  command -v xdotool >/dev/null && size="$(xdotool getdisplaygeometry 2>/dev/null)" || return 0
+  if [ -z "${WAYLAND_DISPLAY:-}" ] || ! command -v Xwayland >/dev/null; then return 0; fi
+  screen_width="${size% *}"
+  screen_height="${size#* }"
+  # The shape of the real screen, or the picture would be stretched
+  if [ $((screen_width * game_height)) -ge $((screen_height * game_width)) ]; then
+    screen_width=$((game_height * screen_width / screen_height))
+    screen_height="$game_height"
+  else
+    screen_height=$((game_width * screen_height / screen_width))
+    screen_width="$game_width"
+  fi
+  exec 7> "$data/screen"
+  Xwayland -displayfd 7 -geometry "${screen_width}x$screen_height" -fullscreen >/dev/null 2>&1 9>&- &
+  screen_pid=$!
+  exec 7>&-
+  for _ in {1..50}; do
+    number="$(cat "$data/screen")"
+    if [ -n "$number" ]; then break; fi
+    sleep 0.1
+  done
+  if [ -z "$number" ]; then kill "$screen_pid" 2>/dev/null || true; screen_pid=""; return 0; fi
+  export DISPLAY=":$number"
+  unset XAUTHORITY
+}
+
+# There is no desktop in that X server, so this does what the game needs of one: it gives the
+# game's window the keyboard and moves it to the middle.
+watch_window() {
+  local windows focus
+  local window key value x y width height
+  while sleep 0.3; do
+    windows="$(xdotool search --onlyvisible --class "$wmclass" 2>/dev/null)" || continue
+    focus="$(xdotool getwindowfocus 2>/dev/null)" || focus=""
+    if [ -z "$focus" ] || ! grep -qx "$focus" <<<"$windows"; then
+      xdotool windowfocus "$(tail -n 1 <<<"$windows")" 2>/dev/null || true
+    fi
+    for window in $windows; do
+      x="" y="" width=0 height=0
+      while IFS='=' read -r key value; do
+        case "$key" in X) x="$value" ;; Y) y="$value" ;; WIDTH) width="$value" ;; HEIGHT) height="$value" ;; esac
+      done < <(xdotool getwindowgeometry --shell "$window" 2>/dev/null)
+      # Not the game's messages, and not a window that fills the screen by itself
+      if [ "$width" -lt $((game_width * 9 / 10)) ] || [ "$width" -ge "$screen_width" ]; then continue; fi
+      if [ "$x $y" != "$(((screen_width - width) / 2)) $(((screen_height - height) / 2))" ]; then
+        xdotool windowmove "$window" $(((screen_width - width) / 2)) $(((screen_height - height) / 2)) 2>/dev/null || true
+      fi
+    done
+  done
+}
+
+wmclass="war3.exe"
+
+cmd_play() { # alone | online
+  local helpers=() helper file
+  need "$WINE" "$WINESERVER" flock
+  [ -f "$game/$program" ] || die "The game is not installed yet. In a terminal, run: $me install"
+  exec 9> "$data/lock"
+  flock -n 9 || die "the game is already open"
+  # Nothing of Wine may keep that lock, some of it stays for a while: 9>&-
+  wine_settings
+  local screen_pid screen_width screen_height
+  start_screen
+  if [ -n "$screen_pid" ]; then watch_window 9>&- & helpers+=($!); fi
+  cd "$game/$(dirname "$program")"
+  file="${program##*/}"
+  "$WINE" "$file" >"$data/wine.log" 2>&1 9>&- || true
+  for helper in "${helpers[@]}"; do kill "$helper" 2>/dev/null || true; done
+  if [ -n "$screen_pid" ]; then "$WINESERVER" -k 9>&- || true; kill "$screen_pid" 2>/dev/null || true; fi
+}
+
+cmd_menu() {
+  [ -z "${WAR_PACKAGED:-}" ] || die "the package already added it to the app menu"
+  local share="${XDG_DATA_HOME:-$HOME/.local/share}"
+  [ -f "$here/icon.png" ] || die "icon.png should be next to this script"
+  mkdir -p "$share/applications" "$share/icons/hicolor/256x256/apps" "$data"
+  # A copy, so that the menu entry keeps working when the download is deleted.
+  if [ "$here" != "$(cd "$data" && pwd)" ]; then cp -r "$here/$name" "$here/icon.png" "$data/"; fi
+  cp "$here/icon.png" "$share/icons/hicolor/256x256/apps/$name.png"
+  cat > "$share/applications/$name.desktop" <<ENTRY
+[Desktop Entry]
+Type=Application
+Name=$title
+Comment=Wus, hero or dead
+Exec="$data/$name"
+Icon=$name
+Categories=Game;
+StartupWMClass=war3.exe
+ENTRY
+  if command -v update-desktop-database >/dev/null; then update-desktop-database -q "$share/applications" || true; fi
+  say "Added to your app menu."
+}
+
+cmd_status() {
+  echo "Game : $(if [ -f "$game/$program" ]; then echo "$game"; else echo 'not installed'; fi)"
+  echo "Wine : $("$WINE" --version 2>/dev/null || echo 'not installed')"
+}
+
+case "${1:-play}" in
+  play) cmd_play alone ;;
+  install) cmd_install "${2:-}" ;;
+  menu) cmd_menu ;;
+  status) cmd_status ;;
+  -h | --help | help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

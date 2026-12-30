@@ -1,0 +1,9 @@
+result
+result-*
+dist/
+*.7z
+*.zip
+*.rar
+*.exe
+*.dll
+Game/
