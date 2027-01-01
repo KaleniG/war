@@ -15,12 +15,24 @@
 , util-linux
 , xdotool
 , xwayland
+, pkgsCross
   # Where the game is kept, e.g. "$HOME/Games/War".
   # null: ~/.local/share/war
 , gameFolder ? null
 }:
 
 let
+  # Two small Windows programs that are loaded with the game, see the folder mouse
+  helper = (pkgsCross.mingw-msvcrt-i686 or pkgsCross.mingw32).stdenv.mkDerivation {
+    name = "war-helper";
+    src = ./mouse;
+    buildPhase = ''
+      $CC -O2 -Wall -Wextra -static -o start.exe start.c
+      $CC -O2 -Wall -Wextra -static -shared -o mouse.dll mouse.c
+    '';
+    installPhase = "install -Dm644 -t $out start.exe mouse.dll";
+  };
+
   wrapperArgs = [
     "--set" "WAR_PACKAGED" "1"
     "--prefix" "PATH" ":" (lib.makeBinPath [
@@ -37,7 +49,7 @@ stdenv.mkDerivation {
 
   src = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [ ./war ./icon.png ];
+    fileset = lib.fileset.unions [ ./war ./icon.png ./mouse ];
   };
 
   nativeBuildInputs = [ makeWrapper copyDesktopItems ];
@@ -64,7 +76,7 @@ stdenv.mkDerivation {
   '';
 
   postFixup = ''
-    wrapProgram $out/bin/war ${lib.escapeShellArgs wrapperArgs}
+    wrapProgram $out/bin/war ${lib.escapeShellArgs wrapperArgs} --set WAR_HELPER ${helper}
   '';
 
   meta = {

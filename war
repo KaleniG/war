@@ -33,6 +33,8 @@ WINE="${WINE:-wine}"
 WINESERVER="${WINESERVER:-wineserver}"
 export WINE WINESERVER
 
+follow="${WAR_HELPER:-$data/helper}" # start.exe and mouse.dll, see the folder mouse
+
 usage() {
   cat <<'USAGE'
 Usage: war [command]
@@ -122,10 +124,14 @@ wine_settings() {
   local file="$data/settings.reg" wanted
   # With EmulateModeset, Wine enlarges the picture of games that want a small screen, instead
   # of changing the resolution of the real one (Wine 10 and newer).
+  # Without GrabPointer, the mouse stays free. Otherwise, Wine keeps it inside the full screen window,
+  # and when the game hides it to draw its own, Xwayland only passes on how far it moves. A mouse that
+  # only knows places, as in a virtual machine, is stuck then.
   wanted='REGEDIT4
 
 [HKEY_CURRENT_USER\Software\Wine\X11 Driver]
 "EmulateModeset"="Y"
+"GrabPointer"="N"
 
 [HKEY_CURRENT_USER\Software\Wine\WineDbg]
 "ShowCrashDialog"=dword:00000000'
@@ -153,6 +159,16 @@ cmd_install() {
   fi
   check_files "$from"
   make_prefix
+  if [ ! -f "$follow/start.exe" ]; then
+    if command -v i686-w64-mingw32-gcc >/dev/null; then
+      mkdir -p "$follow"
+      i686-w64-mingw32-gcc -O2 -static -shared -o "$follow/mouse.dll" "$here/mouse/mouse.c" &&
+        i686-w64-mingw32-gcc -O2 -static -o "$follow/start.exe" "$here/mouse/start.c" ||
+        echo "Note: the folder mouse could not be compiled, so the mouse may not work in the game." >&2
+    else
+      echo "Note: without i686-w64-mingw32-gcc, the mouse may not work in the game." >&2
+    fi
+  fi
   say "The game's own setup opens now"
   echo "  Click the button Setup, then OK. Leave the folder as it is."
   echo "  Answer Yes if it asks to create the folder, and click Quit Installer at the end."
@@ -243,7 +259,11 @@ cmd_play() { # alone | online
   if [ -n "$screen_pid" ]; then watch_window 9>&- & helpers+=($!); fi
   cd "$game/$(dirname "$program")"
   file="${program##*/}"
-  "$WINE" "$file" >"$data/wine.log" 2>&1 9>&- || true
+  if [ -f "$follow/start.exe" ]; then
+    "$WINE" "$follow/start.exe" "$file" >"$data/wine.log" 2>&1 9>&- || true
+  else
+    "$WINE" "$file" >"$data/wine.log" 2>&1 9>&- || true
+  fi
   for helper in "${helpers[@]}"; do kill "$helper" 2>/dev/null || true; done
   if [ -n "$screen_pid" ]; then "$WINESERVER" -k 9>&- || true; kill "$screen_pid" 2>/dev/null || true; fi
 }
@@ -254,7 +274,7 @@ cmd_menu() {
   [ -f "$here/icon.png" ] || die "icon.png should be next to this script"
   mkdir -p "$share/applications" "$share/icons/hicolor/256x256/apps" "$data"
   # A copy, so that the menu entry keeps working when the download is deleted.
-  if [ "$here" != "$(cd "$data" && pwd)" ]; then cp -r "$here/$name" "$here/icon.png" "$data/"; fi
+  if [ "$here" != "$(cd "$data" && pwd)" ]; then cp -r "$here/$name" "$here/icon.png" "$here/mouse" "$data/"; fi
   cp "$here/icon.png" "$share/icons/hicolor/256x256/apps/$name.png"
   cat > "$share/applications/$name.desktop" <<ENTRY
 [Desktop Entry]

@@ -86,7 +86,7 @@ There is also `overlays.default`, which adds `pkgs.war`.
 
 ```sh
 sudo dpkg --add-architecture i386 && sudo apt update
-sudo apt install wine wine32:i386 7zip xdotool xwayland
+sudo apt install wine wine32:i386 7zip xdotool xwayland gcc-mingw-w64-i686
 ```
 
 Then, in the folder with this README:
@@ -100,7 +100,7 @@ Then, in the folder with this README:
 ## Fedora
 
 ```sh
-sudo dnf install wine 7zip xdotool xorg-x11-server-Xwayland
+sudo dnf install wine 7zip xdotool xorg-x11-server-Xwayland mingw32-gcc
 ```
 
 Then the same three commands as for [Debian](#debian-ubuntu-mint).
@@ -108,7 +108,7 @@ Then the same three commands as for [Debian](#debian-ubuntu-mint).
 ## Arch
 
 ```sh
-sudo pacman -S wine 7zip xdotool xorg-xwayland
+sudo pacman -S wine 7zip xdotool xorg-xwayland mingw-w64-gcc
 ```
 
 Then the same three commands as for [Debian](#debian-ubuntu-mint).
@@ -116,7 +116,8 @@ Then the same three commands as for [Debian](#debian-ubuntu-mint).
 ## Other Linux
 
 Install Wine 10 or newer with support for 32-bit programs, and `7z` (or `bsdtar`) for the archive,
-`xdotool`, `Xwayland`. Then use the same three commands as for [Debian](#debian-ubuntu-mint).
+`xdotool`, `Xwayland`, `i686-w64-mingw32-gcc`. Then use the same three commands as for
+[Debian](#debian-ubuntu-mint).
 
 ## Windows
 
@@ -129,7 +130,9 @@ Not tested here.
 
 ## Playing
 
-It is played with the mouse. Escape or Alt + F4 leaves the game.
+The mouse aims, and the left button fires. Choose how hard it is, then *Done* if you don't want to
+change your units, and click one of the red crosses on the map to fight there. Escape or Alt + F4
+leaves the game.
 
 All commands:
 
@@ -147,7 +150,7 @@ you used `menu`, also `~/.local/share/applications/war.desktop` and
 
 ## How it works
 
-The game gets a Wine folder of its own. It is not changed in any way.
+The game gets a Wine folder of its own, and its file is not changed.
 
 **The setup** of the game has to run, because the game is packed in it. `install` opens it and says
 what to click.
@@ -155,6 +158,12 @@ what to click.
 **A screen of its own.** The game only has a small window of 640x480. So the script starts it in an
 X server of its own (`Xwayland`), which is just as high and is shown in full screen. This needs a
 desktop with Wayland; elsewhere, the game opens in its small window.
+
+**The mouse.** The engine of this game can draw a mouse pointer of its own. Then it holds the real
+mouse in the middle of the screen and moves the pointer by as much as the mouse moves away from
+there. With a mouse that only knows places, as in a virtual machine, it doesn't move at all.
+`mouse/start.c` starts the game with `mouse/mouse.c` loaded into it, which puts the pointer where
+the mouse is. This only changes the game in memory.
 
 Tested in December 2026 with Wine 11.21 on NixOS with GNOME. The other systems are not tested.
 
